@@ -328,6 +328,11 @@ table.grid { border-collapse: separate; border-spacing: 0; width: max-content; m
 /* 選到的列也要看得出是哪一格有問題：格子的標記蓋過選取的底色 */
 .grid td.cell-review, .grid tr:hover td.cell-review, .grid tr.selected td.cell-review { background: var(--warning-soft); }
 .grid tr.selected td.cell-review { box-shadow: inset 0 0 0 1px var(--warning); }
+/* 從警示跳過來的那一格：閃一下外框（減少動態時只留外框） */
+.grid td.cell-focus { box-shadow: inset 0 0 0 2px var(--accent); animation: cell-focus 1.2s ease-out; }
+@keyframes cell-focus { 0%, 40% { background: var(--accent-soft); } }
+@media (prefers-reduced-motion: reduce) { .grid td.cell-focus { animation: none; } }
+.issue-row:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-sm); }
 .grid td.cell-notice, .grid tr.selected td.cell-notice { background: var(--ink-1); }
 .grid td.cell-edited, .grid tr:hover td.cell-edited, .grid tr.selected td.cell-edited { background: var(--accent-soft); }
 .grid td.cell-confirmed, .grid tr:hover td.cell-confirmed { background: rgba(59, 130, 246, 0.06); }

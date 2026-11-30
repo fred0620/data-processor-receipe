@@ -160,7 +160,7 @@ def test_journey_a_full_walkthrough_and_guards(ui):
 
     # 逐字輸入「300」中途不推進
     amt.click()
-    amt.press("Control+a")
+    amt.press("ControlOrMeta+a")   # macOS 的 Control+a 是移到行首，不是全選
     amt.press("Backspace")
     amt.press_sequentially("30", delay=30)
     expect(page.locator("#missionStrip .mission-action")).to_contain_text("300")
