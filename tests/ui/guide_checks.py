@@ -4,6 +4,17 @@ from __future__ import annotations
 ARROWS = "←→↑↓"
 
 
+def wait_ready(page, timeout=10000):
+    """等頁面啟動完成（app.js 的 main() 跑完，包含續玩導覽）。太早操作會被續玩導覽關掉剛打開的選單。"""
+    page.wait_for_selector("html[data-ready]", state="attached", timeout=timeout)
+
+
+def reload_ready(page, timeout=10000):
+    """重新整理並等啟動完成。慢的電腦（例如公司的 Windows）上，直接 reload 後馬上點按鈕很容易時好時壞。"""
+    page.reload()
+    wait_ready(page, timeout)
+
+
 def pointer_report(page):
     """回傳浮標目前的文字、方向、位置與目標位置；浮標沒顯示時回傳 None。"""
     return page.evaluate("""() => {
@@ -17,6 +28,18 @@ def pointer_report(page):
       return { text: ptr.textContent, dir: ptr.dataset.dir || '', side: ptr.dataset.side || '',
                pointer: box(pr), target: box(tr), viewport: [window.innerWidth, window.innerHeight] };
     }""")
+
+
+def wait_emphasis(page, timeout=3000):
+    """浮標、外框、虛線框在下一次排程才畫上：等其中一種出現（沒出現就交給呼叫端的斷言報錯）。"""
+    try:
+        page.wait_for_function("""() => {
+          const vis = (el) => { if (!el || el.hidden) return false; const r = el.getBoundingClientRect(); return r.width > 0 && r.height > 0; };
+          return vis(document.getElementById('guidePointer')) || vis(document.querySelector('.guide-outline'))
+            || [...document.querySelectorAll('.guide-target')].some(vis);
+        }""", timeout=timeout)
+    except Exception:  # noqa: BLE001  逾時：讓後面的斷言給出看得懂的訊息
+        pass
 
 
 def assert_pointer_text_and_direction(page):

@@ -8,7 +8,7 @@ from playwright import sync_api
 from playwright.sync_api import expect
 
 import dataprocessor.server as server
-from guide_checks import assert_pointer_text_and_direction, assert_step_guidance
+from guide_checks import reload_ready, assert_pointer_text_and_direction, assert_step_guidance
 
 ORDER = ["mission-trace", "mission-source", "mission-bulk", "mission-reset", "mission-popout",
          "lab-gate", "lab-mapping", "lab-match", "lab-extract", "lab-validate", "mission-transform"]
@@ -22,7 +22,7 @@ def _seed_prefs(page, **fields):
         tipsSeen: { jk: 3 }, whatsnewSeen: '9.9.9' };
       localStorage.setItem('dp:onboarding.v1', JSON.stringify({ ...base, ...fields }));
     }""", fields)
-    page.reload()
+    reload_ready(page)
     page.wait_for_selector("#recipeList .recipe-item")
 
 
@@ -399,7 +399,9 @@ def test_practice_hub_entries_and_first_open_pointer(ui):
     ui.shot("practice-08-hub-first-open")
     page.keyboard.press("Escape")
     expect(hub).not_to_be_visible()
-    assert page.locator("#guidePointer").evaluate("e => e.parentElement === document.body || e.hidden")
+    # 對話框的 close 事件是非同步的，浮標在事件裡才搬回 body：等它搬好再判斷
+    page.wait_for_function("() => { const e = document.getElementById('guidePointer'); return e && (e.parentElement === document.body || e.hidden); }",
+                           timeout=3000)
 
 
 def assert_step_guidance_hub(page):
@@ -450,7 +452,7 @@ def test_old_labs_done_key_migrates_to_practice_done(ui):
     page.evaluate("""() => localStorage.setItem('dp:onboarding.v1', JSON.stringify({
       dismissed: false, journeys: { review: { step: null, done: false, skipped: [], flags: {} }, recipe: { step: null, done: false, skipped: [], flags: {} } },
       cardsSeen: [], labsDone: ['lab-gate', 'lab-match'], tipsSeen: { jk: 3 }, whatsnewSeen: '9.9.9' }))""")
-    page.reload()
+    reload_ready(page)
     page.wait_for_selector("#recipeList .recipe-item")
     page.click("#helpBtn")
     expect(page.locator('#helpPopover [data-guide="help-practice"]')).to_contain_text("已練 2 / 11")
@@ -652,7 +654,7 @@ def test_reload_during_mission_resumes_and_close_restores_work(ui):
     page, before = _prepare_own_work(ui)
     _start_practice(page, "看這一格是怎麼來的")
     expect(_action(page)).to_contain_text("INV1002")
-    page.reload()
+    reload_ready(page)
     # 重新整理後自動準備範例資料，導覽列回來，可以關閉
     expect(page.locator("#guideBar")).to_contain_text("進階：看這一格是怎麼來的", timeout=8000)
     expect(_action(page)).to_contain_text("INV1002")
@@ -664,7 +666,7 @@ def test_reload_during_mission_resumes_and_close_restores_work(ui):
     assert _state(page, "sessionStorage.getItem('dp:savedWork')") is None
     assert _prefs(page).get("activeGuide") is None
     # 再整理一次不會又跳回練習
-    page.reload()
+    reload_ready(page)
     page.wait_for_selector("#recipeList .recipe-item")
     page.wait_for_timeout(800)
     expect(page.locator("#guideBar")).to_be_hidden()
@@ -677,7 +679,7 @@ def test_reload_during_journey_a_resumes(ui):
     page.click("#runButton")
     expect(page.locator("#result table.grid")).to_be_visible()
     expect(_action(page)).to_contain_text("Match")
-    page.reload()
+    reload_ready(page)
     expect(page.locator("#guideBar")).to_be_visible(timeout=8000)
     expect(_action(page)).to_contain_text("Match")
     assert _state(page, "state.result?.demo") is True
@@ -694,7 +696,7 @@ def test_reload_after_mission_done_restores_work_without_guide(ui):
     page.click('#drawer [data-guide="row-trace"]')
     expect(_action(page)).to_have_text("練習完成")
     assert _state(page, "sessionStorage.getItem('dp:savedWork')")
-    page.reload()
+    reload_ready(page)
     # 沒有進行中的導覽、畫面也不是範例：直接還原原本的工作並清掉暫存
     page.wait_for_function("(id) => state.result?.run_id === id", arg=before["run"], timeout=8000)
     assert _work_snapshot(page) == before
