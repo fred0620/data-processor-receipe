@@ -30,6 +30,10 @@ def test_normalize_issue_shows_its_own_row_and_source(ui):
     first = page.locator(f".issue-row[data-issue='{issues[0]['id']}'] [data-guide='issue-source']")
     first.click()
     expect(page.locator("#peek")).to_be_visible()
+    # 警示清單的按鈕靠左：小卡從按鈕往右展開，不蓋住左欄
+    button, card = first.bounding_box(), page.locator("#peek").bounding_box()
+    if button["x"] + button["width"] < card["width"] + 12:
+        assert card["x"] >= button["x"] - 1, "小卡不應該往左蓋住左欄"
     ui.shot("issue-source-peek")
 
 

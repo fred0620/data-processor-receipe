@@ -1762,7 +1762,9 @@ function placePeek(card, anchor) {
   const height = card.offsetHeight;
   const below = rect.bottom + 8 + height <= window.innerHeight - 12;
   card.style.top = `${below ? rect.bottom + 8 : Math.max(12, rect.top - 8 - height)}px`;
-  card.style.left = `${Math.max(12, Math.min(rect.right - width, window.innerWidth - width - 12))}px`;
+  /* 預設右緣對齊按鈕；按鈕靠左（例如警示清單）放不下時改成左緣對齊，不蓋住左欄 */
+  const left = rect.right - width >= 12 ? rect.right - width : rect.left;
+  card.style.left = `${Math.max(12, Math.min(left, window.innerWidth - width - 12))}px`;
 }
 
 document.addEventListener("mousedown", (e) => {
