@@ -36,6 +36,9 @@ def test_multiline_cells_stay_tidy(ui):
     ui.view('換行')
     ui.row("INV-1003").click()
     area = ui.field("品名").locator("textarea")
+    # 文字框在下一個畫面更新（requestAnimationFrame）才長高，等它長好再量；慢的電腦（例如公司的 Windows）也一樣
+    page.wait_for_function("""() => { const e = document.querySelector("#drawer textarea[data-guide='field-品名']");
+        return e && e.offsetHeight > 40; }""", timeout=3000)
     assert area.evaluate("e => e.offsetHeight") > 40, "細節的文字框要長高顯示多行"
     assert area.evaluate("e => e.offsetHeight") <= 222, "文字框最高 220px，太長就捲動"
 

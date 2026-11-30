@@ -161,7 +161,7 @@ def test_journey_a_full_walkthrough_and_guards(ui):
 
     # 逐字輸入「300」中途不推進
     amt.click()
-    amt.press("Control+a")
+    amt.press("ControlOrMeta+a")   # macOS 的 Control+a 是移到行首，不是全選
     amt.press("Backspace")
     amt.press_sequentially("30", delay=30)
     expect(page.locator("#missionStrip .mission-action")).to_contain_text("300")
@@ -466,8 +466,9 @@ def test_resume_journey_auto_prepares_and_falls_back(ui):
     _assert_step_has_guidance(page)
 
     # 範例準備失敗 → 退回第 1 步並更新 prefs
-    reload_ready(page)
+    # 先讓範例準備失敗再重新整理：重新整理時就會自動續玩並準備範例，要讓那一次就失敗
     page.route("**/api/demo/start", lambda route: route.fulfill(status=500, body='{"error":"boom"}'))
+    reload_ready(page)
     page.click("#helpBtn")
     page.click('#helpPopover button:has-text("核對一份資料")')
     expect(page.locator("#missionStrip .mission-action")).to_contain_text("執行")
