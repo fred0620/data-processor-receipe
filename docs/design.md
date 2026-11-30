@@ -104,6 +104,7 @@
 ## 套件
 - duckdb（MIT）、openpyxl（MIT）、PyYAML（MIT）、Flask（BSD）。避開 AGPL。
 - DuckDB 的 Python 自訂函式需要 numpy，所以文字與數字整理在 Python 做、在載入前完成，不註冊自訂函式。
+- `requires-python` 從 3.11 起（2026-11-30）：原本含 3.10 時，`uv.lock` 會為 3.10 另外保留舊版的 duckdb、markdown 與 pytest 的相依套件，弱點掃描讀 lock 檔時仍會掃到這些舊版。工具實際用的是 `app/.python-version` 的 3.12，同事的電腦不受影響。
 
 ## 共用架構：發布、更新與資料夾分工
 - 不包成 exe。PyInstaller 這類打包常被防毒誤判，每次啟動要解壓到暫存，也不能只更新一部分。資料夾加啟動腳本比較透明，IT 也容易審核。
