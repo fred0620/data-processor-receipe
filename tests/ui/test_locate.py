@@ -67,6 +67,7 @@ def test_drawer_issue_has_source_link(ui):
     page = ui.run_sample()
     target = next((i for i in _normalize_issues(ui) if i["rows"]), None)
     assert target
-    page.evaluate(f"revealRow({target['rows'][0]!r})")
+    page.click(".chip:has-text('全部')")
+    page.locator(f"table.grid tbody tr[data-rid='{target['rows'][0]}']").click()
     ui.settle()
     expect(page.locator("#drawer [data-guide='issue-source']").first).to_be_visible()
