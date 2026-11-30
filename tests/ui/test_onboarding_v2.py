@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from playwright.sync_api import expect
 
-from guide_checks import assert_pointer_text_and_direction, pointer_report
+from guide_checks import reload_ready, assert_pointer_text_and_direction, pointer_report
 
 
 def _start_review(ui, height=600):
@@ -155,7 +155,7 @@ def test_old_progress_at_review_8_resumes_at_first_undone_step(ui):
       localStorage.setItem('dp:onboarding.v1', JSON.stringify({ journeys: { review:
         { step: 'review-8', done: false, skipped: [], flags: { sawStage: true } } } }));
     }""")
-    page.reload()
+    reload_ready(page)
     page.click("#helpBtn")
     page.click('#helpPopover button:has-text("核對一份資料")')
     expect(page.locator("#result table.grid")).to_be_visible()

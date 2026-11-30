@@ -2131,6 +2131,7 @@ async function main() {
     const status = await api("/api/status").catch(() => ({}));
     $("version").textContent = status.version ? `v${status.version}` : "";
     await startPopout();
+    document.documentElement.dataset.ready = "true";
     return;
   }
   try {
@@ -2143,6 +2144,9 @@ async function main() {
     guide()?.initWhatsNew(status);
   } catch (error) {
     toast(error.message, true);
+  } finally {
+    /* 啟動完成（含續玩導覽）：介面測試等這個標記才開始操作，避免點到一半被續玩關掉 */
+    document.documentElement.dataset.ready = "true";
   }
 }
 main();

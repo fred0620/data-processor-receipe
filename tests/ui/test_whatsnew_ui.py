@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataprocessor.server as server
+from guide_checks import reload_ready
 
 
 def test_whatsnew_triggers_and_clears(ui):
@@ -20,7 +21,7 @@ def test_whatsnew_triggers_and_clears(ui):
         whatsnewSeen: '0.1.0'
       }));
     }""")
-    page.reload()
+    reload_ready(page)
     page.wait_for_selector("#helpBtn .help-dot:not([hidden])")
     page.wait_for_selector("#whatsNewCard", timeout=3000)
     ui.shot("whatsnew-01-popup")
@@ -36,13 +37,13 @@ def test_whatsnew_triggers_and_clears(ui):
     server.paths.REVIEWS.mkdir(parents=True, exist_ok=True)
     (server.paths.REVIEWS / "existing.json").write_text("{}", encoding="utf-8")
     page.evaluate("localStorage.removeItem('dp:onboarding.v1')")
-    page.reload()
+    reload_ready(page)
     page.wait_for_selector("#helpBtn .help-dot:not([hidden])")
     page.wait_for_selector("#whatsNewCard", timeout=3000)
 
     # 4. 導覽進行中：只亮小點、不跳小卡
     page.evaluate("localStorage.removeItem('dp:onboarding.v1')")
-    page.reload()
+    reload_ready(page)
     page.wait_for_selector('[data-guide="welcome-review"]')
     page.click('[data-guide="welcome-review"]')
     page.wait_for_selector("#guideBar:not([hidden])")

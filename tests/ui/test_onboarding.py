@@ -7,7 +7,7 @@ from pathlib import Path
 from playwright.sync_api import expect
 
 import dataprocessor.server as server
-from guide_checks import assert_pointer_text_and_direction
+from guide_checks import assert_pointer_text_and_direction, reload_ready, wait_emphasis
 
 ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "app" / "examples" / "workspace"
@@ -73,6 +73,7 @@ def _assert_pointer_clear(page):
 def _assert_step_has_guidance(page):
     action = page.locator("#missionStrip .mission-action").inner_text().strip()
     assert action, "行動句不可為空"
+    wait_emphasis(page)
     total = _assert_single_emphasis(page)
     assert total == 1, f"這一步（{action}）沒有可見的浮標、外框或虛線"
     _assert_pointer_clear(page)
@@ -100,7 +101,7 @@ def test_welcome_help_menu_and_cards(ui):
     expect(page.locator("#guideBar")).to_be_visible()
     page.click('#guideBar button:has-text("關閉導覽")')
     expect(page.locator("#guideBar")).to_be_hidden()
-    page.reload()
+    reload_ready(page)
     expect(page.locator("#helpBtn")).to_be_visible()
     page.click("#helpBtn")
     expect(page.locator("#helpPopover")).to_be_visible()
@@ -315,7 +316,7 @@ def test_journey_b_dialog_top_layer_and_user_recipe_safe(ui):
     page.click('#missionStrip button:has-text("用它處理範例資料")')
     expect(page.locator("#guideBar")).to_be_visible()
     page.evaluate("fetch('/api/demo/clear', { method: 'POST' })")
-    page.reload()
+    reload_ready(page)
     expect(page.locator('#recipeList .recipe-item:has-text("我的正式規則")')).to_be_visible()
     assert page.locator('#recipeList .recipe-item:has-text("我的正式規則") .demo-tag').count() == 0
     assert user_file.read_text(encoding="utf-8") == user_yaml
@@ -414,7 +415,7 @@ def test_leave_demo_all_exits_restore_user_work(ui):
     page.click('#helpPopover button:has-text("核對一份資料")')
     page.click('#confirmDemoCard button:has-text("用範例資料開始")')
     expect(page.locator("#guideBar")).to_be_visible()
-    page.reload()
+    reload_ready(page)
     expect(page.locator("#helpBtn")).to_be_visible()
     page.click("#helpBtn")
     page.click('#helpPopover button:has-text("核對一份資料")')
@@ -447,7 +448,7 @@ def test_resume_journey_auto_prepares_and_falls_back(ui):
     expect(page.locator("#missionStrip .mission-action")).to_contain_text("Match")
 
     # 重新整理 → 從說明選單續玩 → 自動準備結果並停在第 2 步且 Match 有外框
-    page.reload()
+    reload_ready(page)
     page.click("#helpBtn")
     page.click('#helpPopover button:has-text("核對一份資料")')
     expect(page.locator("#result table.grid")).to_be_visible()
@@ -458,14 +459,14 @@ def test_resume_journey_auto_prepares_and_falls_back(ui):
     # 完成第 2 步後重新整理 → 續玩應停在第 3 步（不回到第 2 步）
     page.click('[data-guide="stage-match"]')
     expect(page.locator("#missionStrip .mission-action")).to_contain_text("怎麼判斷的")
-    page.reload()
+    reload_ready(page)
     page.click("#helpBtn")
     page.click('#helpPopover button:has-text("核對一份資料")')
     expect(page.locator("#missionStrip .mission-action")).to_contain_text("怎麼判斷的")
     _assert_step_has_guidance(page)
 
     # 範例準備失敗 → 退回第 1 步並更新 prefs
-    page.reload()
+    reload_ready(page)
     page.route("**/api/demo/start", lambda route: route.fulfill(status=500, body='{"error":"boom"}'))
     page.click("#helpBtn")
     page.click('#helpPopover button:has-text("核對一份資料")')
@@ -480,7 +481,7 @@ def test_resume_journey_auto_prepares_and_falls_back(ui):
       p.journeys.recipe = { step: 'recipe-3', done: false, skipped: [], flags: { openedRecipeDialog: true, copiedSpec: true } };
       localStorage.setItem('dp:onboarding.v1', JSON.stringify(p));
     }""")
-    page.reload()
+    reload_ready(page)
     page.click("#helpBtn")
     page.click('#helpPopover button:has-text("放入 recipe")')
     expect(page.locator("#missionStrip .mission-action")).to_contain_text("新增")

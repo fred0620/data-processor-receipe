@@ -5,6 +5,11 @@
 第一次在新電腦上要先下載 Chromium：
     uv run --project app --with playwright python -m playwright install chromium
 已經有 Chrome 時可以設定 DP_CHROME=Chrome 執行檔路徑，不用另外下載。
+
+避免時好時壞（慢的電腦、公司的 Windows 特別容易遇到）：
+- 打開或重新整理頁面後，等 html[data-ready]（main() 跑完、續玩導覽也接好）再操作：用 ui.open() 或 guide_checks.reload_ready()，不要直接 page.reload()。
+- 會在下一次畫面更新、或非同步事件（例如對話框的 close）裡才改變的東西，用 expect／wait_for_function 等它，不要做完動作馬上讀值。
+- 全選用 ControlOrMeta+a，macOS 的 Control+a 不是全選。
 """
 from __future__ import annotations
 
@@ -71,6 +76,7 @@ class Ui:
     def open(self, path="/"):
         self.page.goto(self.base_url + path)
         self.page.wait_for_selector("#recipeList .recipe-item", timeout=5000)
+        self.page.wait_for_selector("html[data-ready]", state="attached", timeout=10000)
         self.page.wait_for_timeout(300)
         return self.page
 
