@@ -784,10 +784,8 @@ function stageLinks(stage) {
     if (r.excluded.length) items.push(link(`排除 ${r.excluded.length} 列`, null, go({ tab: "excluded" })));
   } else if (stage.id === "normalize") {
     for (const g of stage.groups || []) {
-      const hits = issuesOf((i) => i.level === "review" && i.stage === "normalize" && i.code === g.code);
-      const list = go({ tab: "issues", issueFilter: "all", issueFocus: { stage: "normalize", code: g.code, label: g.label } });
       items.push(link(`${g.label} ${g.open + g.done} 格`, g.done ? `（已處理 ${g.done}）` : null,
-        hits.length === 1 ? () => { if (!locateIssue(hits[0], rowsOfIssue(hits[0]))) list(); } : list));   // 只有一格就直接過去
+        go({ tab: "issues", issueFilter: "all", issueFocus: { stage: "normalize", code: g.code, label: g.label } })));
     }
   } else if (stage.id === "match") {
     for (const m of r.matches) {

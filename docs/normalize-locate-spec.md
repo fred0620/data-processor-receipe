@@ -60,7 +60,7 @@ function revealRow(rid, column = null) { ... }
 
 ## 4. 流程卡片
 
-Normalize 卡片的「查看」維持到「所有警示」並套 `issueFocus`。另外：該類只有 **1 格** 時，「查看」直接 `revealRow`（有輸出列）或 `openSource`（沒有輸出列），不用多點一次。
+Normalize 卡片的「查看」維持到「所有警示」並套 `issueFocus`，不另外做「只有一格就直接過去」：卡片的「查看」一律到同一批警示（`test_stage_cards_link_to_rows` 的既有設計），定位交給警示清單上的按鈕。
 
 ## 5. 鍵盤
 
