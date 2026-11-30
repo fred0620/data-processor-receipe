@@ -5,15 +5,17 @@ import pytest
 
 from dataprocessor.engine import RecipeError, load_recipe, run
 from dataprocessor.engine.export import export
+from dataprocessor.engine.pipeline import _Run, check_codes
 from dataprocessor.engine.review import MappingStore, ReviewStore
 from dataprocessor.engine.recipe import Extract
-from dataprocessor.engine.textnorm import extract_with_rule, key, parse_date, parse_number
+from dataprocessor.engine.textnorm import extract_with_rule, key, parse_date, parse_integer, parse_number
 from dataprocessor.engine.workbook import read_workbook
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT / "app" / "examples" / "workspace"
 RECIPE = EXAMPLES / "recipes" / "invoice-declaration.yaml"
 SAMPLE = EXAMPLES / "samples" / "範例_發票與報關單.xlsx"
+CHECK0 = check_codes(load_recipe(RECIPE.read_text(encoding="utf-8")))[0]   # 第一條驗證規則（金額不同）的代碼
 
 
 @pytest.fixture
@@ -313,7 +315,7 @@ def test_confirmed_match_leaves_todo_and_validate_card_counts_dismissed(env):
     result, review, _ = env()
     row = next(r for r in result["matches"][0]["rows"] if r["left"] == "invoice:13")
     assert row["status"] == "review"                              # 另一筆用相似比對配到，待確認
-    keys = [i["key"] for i in result["issues"] if i["code"] in ("match_review", "check0")]
+    keys = [i["key"] for i in result["issues"] if i["code"] in ("match_review", CHECK0)]
     for issue_key in keys:
         review.set_dismissed(issue_key, True)
     review.save()
@@ -322,7 +324,7 @@ def test_confirmed_match_leaves_todo_and_validate_card_counts_dismissed(env):
     assert row["status"] == "confirmed"                           # 確認後不再算待處理
     assert result["matches"][0]["counts"]["review"] == 0
     validate = next(s for s in result["stages"] if s["id"] == "validate")
-    flagged = sum(1 for i in result["issues"] if i["code"] == "check0")   # 範例有兩列金額和報關金額不同
+    flagged = sum(1 for i in result["issues"] if i["code"] == CHECK0)   # 範例有兩列金額和報關金額不同
     assert flagged == 2
     assert validate["status"] == "confirmed" and validate["summary"] == f"已處理 {flagged} 列"
     assert validate["checks"][0]["done"] == validate["checks"][0]["rows"] == flagged
@@ -356,7 +358,7 @@ def test_stage_cards_follow_the_same_rule_as_tabs(env):
 
 def test_validate_fixed_by_edit_stays_as_record(env):
     result, review, _ = env()
-    flagged = [i for i in result["issues"] if i["code"] == "check0" and not i["dismissed"]]
+    flagged = [i for i in result["issues"] if i["code"] == CHECK0 and not i["dismissed"]]
     assert flagged
     rid = flagged[0]["rid"]
     for issue in flagged:                                         # 每一列都改成和報關金額一樣
@@ -364,14 +366,14 @@ def test_validate_fixed_by_edit_stays_as_record(env):
         review.set_edit(issue["rid"], "金額", row["values"]["金額"], row["values"]["報關金額"])
     review.save()
     result, _, _ = env()
-    kept = [i for i in result["issues"] if i["code"] == "check0" and i["rid"] == rid]
+    kept = [i for i in result["issues"] if i["code"] == CHECK0 and i["rid"] == rid]
     assert kept and kept[0]["resolved"] == "edited" and kept[0]["dismissed"]
     validate = next(s for s in result["stages"] if s["id"] == "validate")
     assert validate["status"] == "confirmed"                      # 藍色，不是綠色
     review.set_edit(rid, "金額", None, None)                      # 還原後又變回需檢查
     review.save()
     result, _, _ = env()
-    assert any(i["code"] == "check0" and i["rid"] == rid and not i["dismissed"] for i in result["issues"])
+    assert any(i["code"] == CHECK0 and i["rid"] == rid and not i["dismissed"] for i in result["issues"])
 
 
 def test_left_by_elimination_after_manual_pick_needs_review(env):
@@ -428,7 +430,7 @@ def test_save_retries_when_windows_refuses_replace(tmp_path, monkeypatch):
 
 def test_run_continues_when_validate_memory_cannot_be_saved(env, monkeypatch):
     result, review, _ = env()
-    assert any(i["code"] == "check0" for i in result["issues"])
+    assert any(i["code"] == CHECK0 for i in result["issues"])
     review.data["flagged"] = {}                                        # 讓驗證這次一定要存紀錄
     review.save()
     tried = []
@@ -440,3 +442,48 @@ def test_run_continues_when_validate_memory_cannot_be_saved(env, monkeypatch):
     monkeypatch.setattr(ReviewStore, "set_flagged", refuse)
     result, _, _ = env()                                              # 驗證紀錄存不了，結果照樣出來
     assert tried and result["status"] in ("review", "ok") and result["output"]["rows"]
+
+
+def test_numbers_reject_infinity_and_integers_are_exact():
+    assert parse_number("1e999") is None and parse_number("-1e999") is None   # 無限大不是 JSON，也存不進 Excel
+    assert parse_number("9" * 400) is None
+    assert parse_number("1.2E+5") == 120000 and parse_number("-12.5%") == -0.125
+    assert parse_integer("1e999") is None                                      # 以前會丟出 OverflowError
+    assert parse_integer("9007199254740993") == 9007199254740993               # 超過 2^53 也不掉位數
+    assert parse_integer("9223372036854775807") == 2 ** 63 - 1
+    assert parse_integer("-9223372036854775808") == -2 ** 63
+    assert parse_integer("9223372036854775808") is None                        # 超出資料庫 BIGINT
+    assert parse_integer("-9223372036854775809") is None
+    assert parse_integer("1,234") == 1234 and parse_integer("12.0") == 12 and parse_integer("12.5") is None
+    assert parse_integer("1.000,0", decimal=",") == 1000 and parse_integer("(12)") == -12
+    assert parse_integer("USD 1,200") == 1200 and parse_integer("12KG", strip=["KG"]) == 12
+    assert parse_integer("150%") is None and parse_integer("200%") == 2
+
+
+def test_unused_right_rows_collect_used_rows_once():
+    class Counting(dict):
+        calls = 0
+
+        def values(self):
+            Counting.calls += 1
+            return super().values()
+
+    decided = Counting({f"l:{i}": {"rights": [f"r:{i}"]} for i in range(50)})
+    right = [f"r:{i}" for i in range(100)]
+    assert _Run._unused_right(right, decided, set(), exclusive=False) == right[50:]
+    assert Counting.calls == 1          # 以前每一列右表都重新收集一次，列數一多就是平方的時間
+
+
+def test_stray_formatted_cell_far_right_does_not_widen_rows(tmp_path):
+    from openpyxl import Workbook
+    from openpyxl.styles import PatternFill
+    book = Workbook()
+    sheet = book.active
+    sheet.append(["N", None, "M"])
+    sheet.append([1, None, 2])
+    sheet.append([None, None, None, "x"])
+    sheet.cell(row=1, column=16384).fill = PatternFill("solid", fgColor="FFFF00")   # XFD1 只有底色
+    path = tmp_path / "wide.xlsx"
+    book.save(path)
+    rows = read_workbook(path)[0].rows
+    assert rows == [["N", None, "M"], ["1", None, "2"], [None, None, None, "x"]]   # 欄位位置不變

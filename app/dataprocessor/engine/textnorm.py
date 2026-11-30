@@ -2,8 +2,10 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 import re
 import unicodedata
+from decimal import MAX_EMAX, MAX_PREC, MIN_EMIN, Context, Decimal
 
 _SPACE = re.compile(r"\s+")
 _KEY_DROP = re.compile(r"[\W_]+", re.UNICODE)  # 空白與標點
@@ -65,12 +67,9 @@ CURRENCY_TOKENS = ["NT$", "US$", "HK$", "NTD", "TWD", "USD", "EUR", "JPY", "CNY"
 _DIGITS = re.compile(r"\d+")
 
 
-def parse_number(raw: str | None, strip: list[str] | None = None, decimal: str = ".") -> float | None:
-    """解析數字。支援千分位、全形、貨幣符號、括號負數、尾端負號、百分比（12% → 0.12）。
-
-    decimal 是小數點符號：「.」時 1,000.02；「,」時 1.000,02（歐洲寫法）。千分位一定要三位一組，
-    否則不解析：例如 decimal 是「.」時，1,5 或 1.000,02 都會失敗並標記，不會被讀成錯的數字。
-    空白與單引號（1 000、1'000）一律當作千分位。其他文字（例如 12KG）不硬解析，要去掉的單位寫在 strip。"""
+def _number_parts(raw: str | None, strip: list[str] | None, decimal: str) -> tuple[bool, str, bool] | None:
+    """把儲存格文字拆成（是否為負數、不含正負號的數字、是否為百分比）；不是數字時回傳 None。
+    數字部分是「123.45」或科學記號「1.2E+5」，交給 parse_number 或 parse_integer 轉成需要的型別。"""
     if raw is None:
         return None
     text = halfwidth(str(raw)).strip()
@@ -91,9 +90,10 @@ def parse_number(raw: str | None, strip: list[str] | None = None, decimal: str =
     percent = text.endswith("%")
     if percent:
         text = text[:-1]
-    sign = ""
     if text[:1] in "+-":
-        sign, text = text[:1], text[1:]
+        if text[:1] == "-":
+            negative = not negative
+        text = text[1:]
     group = "," if decimal == "." else "."
     if text.count(decimal) > 1:
         return None
@@ -104,14 +104,53 @@ def parse_number(raw: str | None, strip: list[str] | None = None, decimal: str =
     if (whole and not _DIGITS.fullmatch(whole)) or (fraction and not _DIGITS.fullmatch(fraction)) or not (whole or fraction):
         if not re.fullmatch(r"\d+(\.\d+)?[eE][+-]?\d+", text):  # 科學記號（1.2E+5）
             return None
-        value = float(text)
-    else:
-        value = float(f"{whole or 0}.{fraction or 0}")
-    if sign == "-":
-        value = -value
+        return negative, text, percent
+    return negative, f"{whole or 0}.{fraction or 0}", percent
+
+
+def parse_number(raw: str | None, strip: list[str] | None = None, decimal: str = ".") -> float | None:
+    """解析數字。支援千分位、全形、貨幣符號、括號負數、尾端負號、百分比（12% → 0.12）。
+
+    decimal 是小數點符號：「.」時 1,000.02；「,」時 1.000,02（歐洲寫法）。千分位一定要三位一組，
+    否則不解析：例如 decimal 是「.」時，1,5 或 1.000,02 都會失敗並標記，不會被讀成錯的數字。
+    空白與單引號（1 000、1'000）一律當作千分位。其他文字（例如 12KG）不硬解析，要去掉的單位寫在 strip。
+    超出範圍的數字（例如 1e999 會變成無限大）不算數字：JSON 與 Excel 都存不了，留給上層標記。"""
+    parts = _number_parts(raw, strip, decimal)
+    if parts is None:
+        return None
+    negative, number, percent = parts
+    value = float(number)
     if percent:
         value /= 100
+    if not math.isfinite(value):
+        return None
     return -value if negative else value
+
+
+INT64_MIN, INT64_MAX = -2 ** 63, 2 ** 63 - 1   # 資料庫 BIGINT 的範圍
+_EXACT = Context(prec=MAX_PREC, Emax=MAX_EMAX, Emin=MIN_EMIN)   # 只用來移動小數點，不會四捨五入
+
+
+def parse_integer(raw: str | None, strip: list[str] | None = None, decimal: str = ".") -> int | None:
+    """解析整數，規則和 parse_number 相同（12.0 也算 12）。用 Decimal 精確計算，不經過浮點數：
+    超過 2^53 的整數不會掉位數；超出資料庫 BIGINT 範圍（約 ±9.2×10^18）或不是整數時回傳 None，由上層標記。"""
+    parts = _number_parts(raw, strip, decimal)
+    if parts is None:
+        return None
+    negative, number, percent = parts
+    try:
+        value = Decimal(number)                       # 由文字建立，完全精確
+        if percent:
+            value = value.scaleb(-2, _EXACT)
+        if not value.is_finite() or value.copy_abs() > INT64_MAX + 1:
+            return None
+        whole = value.to_integral_value()
+        if whole != value:
+            return None
+        result = -int(whole) if negative else int(whole)
+    except ArithmeticError:                           # decimal 的溢位等例外都是 ArithmeticError
+        return None
+    return result if INT64_MIN <= result <= INT64_MAX else None
 
 
 # ---------- 從儲存格取一部分 ----------
@@ -160,13 +199,6 @@ def extract_with_rule(text: str | None, rules) -> tuple[str | None, int | None]:
         if value:
             return value, index
     return None, None
-
-
-def parse_integer(raw: str | None, strip: list[str] | None = None, decimal: str = ".") -> int | None:
-    value = parse_number(raw, strip, decimal)
-    if value is None or value != int(value):
-        return None
-    return int(value)
 
 
 # ---------- 日期 ----------

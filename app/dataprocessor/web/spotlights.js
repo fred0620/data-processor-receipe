@@ -1068,7 +1068,7 @@
     learned: "重新檢查會清掉人工決定，清完的提示裡有「復原」，按錯也找得回來",
     // 範例的暫存空間先替使用者做 2 個人工決定（和使用者自己點出來的一樣）
     async prepare(ctx, run) {
-      const keys = (run.issues || []).filter((i) => i.code === "check0" && !i.dismissed).slice(0, 2).map((i) => i.key);
+      const keys = (run.issues || []).filter((i) => i.stage === "validate" && !i.resolved && !i.dismissed).slice(0, 2).map((i) => i.key);
       if (!keys.length) return run;
       return ctx.bridge.post(`/api/runs/${encodeURIComponent(run.run_id)}/dismiss`, { keys, on: true });
     },

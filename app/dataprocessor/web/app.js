@@ -1196,7 +1196,7 @@ function selectRow(rid) {
    缺資料或要做決定的（找不到配對、不在對照表、讀不懂、必填空白…）一定要先處理，
    不能被「確認無誤，下一筆」順手確認掉；真的沒問題時，還是可以在那個警示上個別按「確認無誤」。 */
 const MUST_HANDLE = new Set(["required", "extract", "parse", "unmapped", "match_ambiguous", "match_none", "match_overflow",
-  "match_shared", "manual_lost", "manual_shared", "edit_stale", "gate_all"]);
+  "match_shared", "manual_lost", "manual_shared", "edit_stale", "edit_invalid", "gate_all"]);
 const mustHandle = (issue) => MUST_HANDLE.has(issue.code);
 
 function openIssues(row) {

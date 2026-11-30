@@ -439,8 +439,8 @@ def _inputs(check: _Checker, raw: Any, mappings: dict[str, Mapping]) -> dict[str
     return result
 
 
-def _regex(check: _Checker, value: Any, where: str) -> re.Pattern | None:
-    text = check.text(value, where, limit=500)
+def _regex(check: _Checker, value: Any, where: str, control: re.Pattern = CONTROL) -> re.Pattern | None:
+    text = check.text(value, where, limit=500, control=control)
     if text is None:
         return None
     try:
@@ -516,10 +516,10 @@ def _column(check: _Checker, name: str, spec: dict, where: str, mappings: dict[s
         if not (isinstance(pair, list) and len(pair) == 2 and all(isinstance(p, str) for p in pair)):
             check.fail(f"{where}.replace[{i}]", "要是 [正規表達式, 取代文字]")
             continue
-        try:
-            replace.append((re.compile(pair[0]), pair[1]))
-        except re.error as exc:
-            check.fail(f"{where}.replace[{i}]", f"正規表達式錯誤：{exc}")
+        # 和 extract 一樣檢查巢狀重複；replace 原本就允許換行、Tab（例如把換行換成空白），所以控制字元沿用 SQL 的規則
+        pattern = _regex(check, pair[0], f"{where}.replace[{i}]", control=SQL_CONTROL)
+        if pattern is not None:
+            replace.append((pattern, pair[1]))
     roc = spec.get("roc", "auto")
     if roc not in ("auto", "always", "never"):
         check.fail(f"{where}.roc", "只能是 auto、always、never")
