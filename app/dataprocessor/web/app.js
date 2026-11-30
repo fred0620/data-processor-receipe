@@ -180,6 +180,7 @@ const state = {
   matchName: null, matchFilter: "todo", matchSearch: "", pickerFor: null, matchFocus: null, matchAll: false, matchOpen: new Set(),
   issueFilter: "review", issueFocus: null, checked: new Set(),   // issueFocus：只看某一類警示 {stage, code, label}
   traces: {}, openTrace: new Set(),   // 執行紀錄：好奇時才向程式要，要過的先記著
+  reveal: null,   // 下一次畫「結果」時要捲到哪一列、閃哪一格 {rid, column}；用一次就清掉
 };
 const LEVEL_TEXT = { review: "需檢查", notice: "提示", error: "無法執行" };
 /* 警示被處理的方式：留在畫面上當紀錄，不會直接消失 */
@@ -783,8 +784,10 @@ function stageLinks(stage) {
     if (r.excluded.length) items.push(link(`排除 ${r.excluded.length} 列`, null, go({ tab: "excluded" })));
   } else if (stage.id === "normalize") {
     for (const g of stage.groups || []) {
+      const hits = issuesOf((i) => i.level === "review" && i.stage === "normalize" && i.code === g.code);
+      const list = go({ tab: "issues", issueFilter: "all", issueFocus: { stage: "normalize", code: g.code, label: g.label } });
       items.push(link(`${g.label} ${g.open + g.done} 格`, g.done ? `（已處理 ${g.done}）` : null,
-        go({ tab: "issues", issueFilter: "all", issueFocus: { stage: "normalize", code: g.code, label: g.label } })));
+        hits.length === 1 ? () => { if (!locateIssue(hits[0], rowsOfIssue(hits[0]))) list(); } : list));   // 只有一格就直接過去
     }
   } else if (stage.id === "match") {
     for (const m of r.matches) {
@@ -811,6 +814,8 @@ function stageLinks(stage) {
 }
 
 function activeIssues() { return state.result.issues.filter((i) => i.level !== "skip"); }
+
+function rowsOfIssue(issue) { return state.result.output.rows.filter((row) => row.issues.includes(issue.id)); }
 
 function tabList(r = state.result) {
   const pendingMaps = r.unmapped.filter((u) => u.missing === "ask").length;
@@ -951,10 +956,14 @@ function renderRows(keepMenu = false) {
   const dense = prefs.get("dense", false);
   const wrap = prefs.get("wrap", false);   // 多行儲存格：換行顯示（最多幾行，超過收起）或壓成一行
   const rows = visibleRows();
+  /* 只畫前 2000 列；從警示跳過來的那一列在後面時也要畫出來，才看得到 */
+  const shownRows = rows.slice(0, 2000);
+  const chosen = rows.length > 2000 && !shownRows.some((x) => x.rid === state.selected) ? rows.find((x) => x.rid === state.selected) : null;
+  if (chosen) shownRows.push(chosen);
   const menuWasOpen = keepMenu && document.querySelector(".menu")?.open;
   const table = el("table", { class: `grid${dense ? " dense" : ""}${wrap ? " wrap" : ""}` },
     el("thead", {}, el("tr", {}, el("th", { class: "status-col" }), el("th", { text: "列" }), columns.map((c) => el("th", { text: c.name, title: c.name })))),
-    el("tbody", {}, rows.slice(0, 2000).map((row) => el("tr", {
+    el("tbody", {}, shownRows.map((row) => el("tr", {
       class: state.selected === row.rid ? "selected" : null,
       dataset: { rid: row.rid },
       onclick: () => { state.selected = row.rid; broadcastSelect(row.rid); renderTabs(); guide()?.notify("row-select", { rid: row.rid }); },
@@ -974,7 +983,7 @@ function renderRows(keepMenu = false) {
       const tips = [text, ...flags.map((i) => i.message)];
       if (c.name in row.edited) tips.push(`人工修改，原值：${row.edited[c.name] ?? "（空白）"}`);
       const shown = wrap ? text : String(text).replace(/\n+/g, " ↵ ");
-      return el("td", { class: classes || null, title: tips.filter(Boolean).join("\n") || null },
+      return el("td", { class: classes || null, title: tips.filter(Boolean).join("\n") || null, dataset: { col: c.name } },
         el("div", { class: `cell-text${isRaw ? " raw" : ""}`, text: shown }));
     })))));
   const menu = columnMenu();
@@ -990,6 +999,30 @@ function renderRows(keepMenu = false) {
     rows.length ? el("div", { class: "table-wrap" }, table)
       : el("div", { class: "note", text: state.filter === "review" ? "沒有需要檢查的列。" : "沒有符合的列。" }),
     rows.length > 2000 ? el("p", { class: "muted", text: "只顯示前 2000 列，請用搜尋縮小範圍。" }) : null);
+  applyReveal();
+}
+
+/* 從警示跳過來：捲到那一列（放在畫面中間），有指定欄位時那一格閃一下 */
+function applyReveal() {
+  const reveal = state.reveal;
+  if (!reveal) return;
+  state.reveal = null;
+  requestAnimationFrame(() => {
+    const tr = [...document.querySelectorAll("table.grid tbody tr")].find((x) => x.dataset.rid === reveal.rid);
+    if (!tr) return;
+    tr.scrollIntoView({ block: "center" });
+    const td = reveal.column ? [...tr.children].find((x) => x.dataset.col === reveal.column) : null;
+    if (!td) return;
+    td.classList.add("cell-focus");
+    setTimeout(() => td.classList.remove("cell-focus"), 1200);
+  });
+}
+
+/* 到「結果」看某一列：清搜尋、篩選改全部、選到這一列，畫好後捲過去。分頁在 pop out 視窗時由 goTo 交給那個視窗 */
+function revealRow(rid, column = null) {
+  closePeek();
+  goTo({ tab: "rows", filter: "all", search: "", selected: rid, reveal: { rid, column } });
+  broadcastSelect(rid);
 }
 
 /* ---------- 單列細節 ---------- */
@@ -1046,7 +1079,9 @@ function issueLine(issue, extra = null, inline = false) {
       onclick: () => showRowTrace(issue.message),
     }));
   }
-  if (extra) actions.push(extra);
+  if (inline && issuePlace(issue)) actions.push(sourceButton(issuePlace(issue), "看原始資料"));   // 細節裡：右表欄位的問題也能回原始那一格
+  if (Array.isArray(extra)) actions.push(...extra.filter(Boolean));
+  else if (extra) actions.push(extra);
   if (issue.level !== "error" && !issue.resolved) {   // 修改、補對照、配對要到原本的地方還原
     actions.push(el("button", {
       type: "button", class: "link", text: issue.dismissed ? "取消確認" : "確認無誤",
@@ -1569,6 +1604,27 @@ function cellPlace(origin) {
   return { ...place, col, cell: `${colLetter(col)}${place.row}` };
 }
 
+/* 警示發生在原始 Excel 的哪裡：有來源欄位就到那一格，沒有就到那一列。
+   只處理掛在輸入表列上的警示（Load、Normalize、Match）；Validate、Mapping 的列代號是輸出列，回傳 null */
+function issuePlace(issue) {
+  if (!issue.rid || !issue.table || !state.result.inputs[issue.table]) return null;
+  const rid = String(issue.rid).split("|")[0];
+  if (rid.split(":")[0] !== issue.table) return null;
+  return (issue.column && cellPlace([rid, issue.column])) || sourcePlace(rid);
+}
+
+/* 原始資料位置的文字：發票 第 5 列（多張工作表時加上工作表名稱，有欄位時加上儲存格） */
+function placeText(place) {
+  const input = state.result.inputs[place.table];
+  const sheet = input && input.sheets.length > 1 ? `・${place.sheet}` : "";
+  return `${place.label}${sheet} 第 ${place.row} 列${place.cell ? `（${place.cell}）` : ""}`;
+}
+
+function sourceButton(place, text = null) {
+  return el("button", { type: "button", class: "link", text: text || placeText(place), title: "看原始資料的這一格",
+    dataset: { guide: "issue-source" }, onclick: (e) => openSource(place, e.currentTarget) });
+}
+
 /* 看原始資料：預設在按鈕旁邊跳出小卡（表頭、那一列與前後兩列），不離開正在檢查的地方，才能對照。
    要看整張工作表再按小卡上的「完整工作表」。沒有按鈕可以對齊時（例如鍵盤操作）直接打開完整工作表。 */
 function openSource(place, anchor = null, compare = null) {
@@ -2006,8 +2062,8 @@ function renderIssues() {
   const focus = state.issueFocus;
   const issues = activeIssues().filter(filters[state.issueFilter])
     .filter((i) => !focus || ((!focus.code || i.code === focus.code) && (!focus.stage || i.stage === focus.stage)));
-  const rowOf = new Map();
-  state.result.output.rows.forEach((row) => row.issues.forEach((i) => rowOf.set(i, row)));
+  const rowOf = new Map();   // 一則警示可能對到多個輸出列（一對多展開），依序收集
+  state.result.output.rows.forEach((row) => row.issues.forEach((i) => { if (!rowOf.has(i)) rowOf.set(i, []); rowOf.get(i).push(row); }));
   const selectable = issues.filter((i) => i.level !== "error" && !i.resolved);
   put($("tabBody"),
     el("div", { class: "toolbar" },
@@ -2023,15 +2079,43 @@ function renderIssues() {
         onclick: async () => { const keys = [...state.checked]; state.checked.clear(); await act("dismiss", { keys, on: state.issueFilter !== "dismissed" }); },
       }) : null),
     issues.length ? el("div", { class: "issue-list" }, issues.map((issue) => {
-      const row = rowOf.get(issue.id);
       const box = el("input", { type: "checkbox", checked: state.checked.has(issue.key), disabled: issue.level === "error" || Boolean(issue.resolved) });
       box.addEventListener("change", () => { box.checked ? state.checked.add(issue.key) : state.checked.delete(issue.key); renderTabs(); });
-      const name = row ? row.values[state.result.output.columns[0]?.name] : null;
-      return el("div", { class: "issue-row" }, box, issueLine(issue, row ? el("button", {
-        type: "button", class: "link", text: `第 ${row.row ?? "?"} 列${name ? `・${name}` : ""}`,
-        onclick: () => goTo({ tab: "rows", filter: "all", selected: row.rid }),
-      }) : null));
+      const line = el("div", { class: "issue-row", tabindex: "0", dataset: { issue: issue.id } }, box, issueLine(issue, issueLocators(issue, rowOf.get(issue.id) || [])));
+      line.addEventListener("keydown", (e) => {   // Enter：到第一個定位
+        if (e.key !== "Enter" || e.target !== line) return;
+        e.preventDefault();
+        locateIssue(issue, rowOf.get(issue.id) || []);
+      });
+      return line;
     })) : el("div", { class: "note", text: "沒有警示。" }));
+}
+
+/* 警示的定位按鈕。掛在輸入列上的警示（Normalize 等）：列號用問題所在那張表的列號，一定可以回原始資料；
+   有出現在結果裡才有「看結果的這一列」。Validate、Mapping 的警示掛在輸出列上，照舊用結果的列號。 */
+function issueLocators(issue, rows) {
+  const place = issuePlace(issue);
+  const row = rows[0];
+  const column = issue.out_columns?.[0] ?? null;
+  const many = rows.length > 1 ? `共 ${rows.length} 列，到第一列` : null;
+  if (place) {
+    return [sourceButton(place),
+      row ? el("button", { type: "button", class: "link", text: "看結果的這一列", title: many,
+        dataset: { guide: "issue-goto-row" }, onclick: () => revealRow(row.rid, column) })
+        : el("span", { class: "muted", text: "這一列沒有出現在結果裡" })];
+  }
+  if (!row) return [];
+  const name = row.values[state.result.output.columns[0]?.name];
+  return [el("button", { type: "button", class: "link", text: `第 ${row.row ?? "?"} 列${name ? `・${name}` : ""}`, title: many,
+    dataset: { guide: "issue-goto-row" }, onclick: () => revealRow(row.rid, column) })];
+}
+
+/* 不用滑鼠時的定位：有結果列就到結果，否則打開完整的原始工作表 */
+function locateIssue(issue, rows) {
+  if (rows[0]) { revealRow(rows[0].rid, issue.out_columns?.[0] ?? null); return true; }
+  const place = issuePlace(issue);
+  if (place) { showSheet(place); return true; }
+  return false;
 }
 
 /* ---------- 與本機程式的連線 ---------- */
