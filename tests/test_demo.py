@@ -1,6 +1,7 @@
 """範例模式端點：白名單安全、不汙染正式資料、匯出前綴、returning 判斷、demo 與 examples 同步。"""
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 import pytest
@@ -185,3 +186,13 @@ def test_returning_when_own_recipe_reuses_builtin_name(client):
     assert client.get("/api/status", headers=LOCAL).json["returning"] is False
     practice.write_text(fixed + "\n# 我改過\n", encoding="utf-8")
     assert client.get("/api/status", headers=LOCAL).json["returning"] is True
+
+
+def test_builtin_demo_recipe_cannot_be_deleted(client, tmp_path, monkeypatch):
+    copy = tmp_path / "demo"
+    shutil.copytree(DEMO, copy)                     # 測試失敗時也不會刪到真的範例
+    monkeypatch.setattr(server.paths, "DEMO", copy)
+    response = client.delete("/api/recipes/demo:invoice-declaration", headers=LOCAL)
+    assert response.status_code == 400 and "範例" in response.json["error"]
+    assert (copy / "invoice-declaration.yaml").is_file()
+    assert client.post("/api/demo/start", json={"journey": "review"}, headers=LOCAL).status_code == 200

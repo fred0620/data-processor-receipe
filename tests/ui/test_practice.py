@@ -179,7 +179,7 @@ def test_mission_bulk(ui):
     page.click('[data-guide="stage-validate"]')
     expect(_action(page)).to_contain_text("查看")
     assert_step_guidance(page)
-    page.click('#stageDetail [data-guide="stage-link"][data-code="check0"]')
+    page.locator('#stageDetail [data-guide="stage-link"][data-code^="check_"]').first.click()
 
     expect(_action(page)).to_contain_text("全選")
     assert_step_guidance(page)
@@ -191,7 +191,7 @@ def test_mission_bulk(ui):
     expect(_action(page)).to_contain_text("已處理")
     assert_step_guidance(page)
     _no_skip_button(page)
-    assert _state(page, "state.result.issues.filter(i => i.code === 'check0').every(i => i.dismissed)")
+    assert _state(page, "state.result.issues.filter(i => i.stage === 'validate').every(i => i.dismissed)")
     page.locator("#tabBody .chip", has_text="已處理").click()
 
     expect(_action(page)).to_have_text("練習完成")

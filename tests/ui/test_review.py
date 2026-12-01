@@ -328,3 +328,52 @@ def test_validate_issue_shows_values(ui):
     # 不是驗證的警示不加數值
     assert page.locator(".issue:not(:has-text('發票金額和報關金額不同')) .issue-values").count() == \
         page.locator(".issue:has-text('運送方式不同') .issue-values").count()
+
+
+SHORT_FORM = """recipe: 1
+id: short-form
+name: 簡寫欄位
+inputs:
+  invoice:
+    title: [invoice_no]
+    sheet: [發票明細]
+    columns:
+      invoice_no: {aliases: [發票號碼], required: true}
+      amount: {aliases: [金額], type: number}
+validate:
+  - where: "amount IS NOT NULL"
+    message: 每一列都看一下
+output:
+  from: invoice
+  columns: [invoice_no, amount]
+"""
+
+
+def test_edit_checks_the_type_the_column_was_read_as(ui):
+    """輸出欄位用簡寫（型別是文字），讀進來卻是數字：填不是數字的內容要當場提醒，不能存下來。"""
+    from dataprocessor import server
+    (server.paths.RECIPES / "short-form.yaml").write_text(SHORT_FORM, encoding="utf-8")
+    page = ui.open()
+    page.click("#recipeList .recipe-item:has-text('簡寫欄位')")
+    page.click("text=使用範例")
+    page.wait_for_timeout(300)
+    page.click("#runButton")
+    page.wait_for_selector("#result:not([hidden]) table.grid")
+    ui.settle()
+    ui.row("INV-1006").click()
+    value = "state.result.output.rows.find(r => r.rid === 'invoice:9')"
+    before = ui.state(f"{value}.values['amount']")
+    box = ui.field("amount").locator("input, textarea").first
+    box.fill("about 5")
+    box.press("Enter")
+    ui.settle()
+    expect(page.locator("#toast")).to_contain_text("請輸入數字")
+    ui.shot("edit-type-refused")
+    assert ui.state(f"{value}.values['amount']") == before
+    assert ui.state(f"Object.keys({value}.edited).length") == 0
+    box = ui.field("amount").locator("input, textarea").first
+    box.fill("1,234")
+    box.press("Enter")
+    ui.settle()
+    assert ui.state(f"{value}.values['amount']") == "1234"
+    assert ui.row("INV-1006").locator("td.cell-edited").count() == 1

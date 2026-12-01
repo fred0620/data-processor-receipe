@@ -5,9 +5,12 @@ from pathlib import Path
 import pytest
 
 import dataprocessor.server as server
+from dataprocessor.engine import load_recipe
+from dataprocessor.engine.pipeline import check_codes
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT / "app" / "examples" / "workspace"
+CHECK0 = check_codes(load_recipe((EXAMPLES / "recipes" / "invoice-declaration.yaml").read_text(encoding="utf-8")))[0]
 LOCAL = {"Origin": "http://localhost", "Sec-Fetch-Site": "same-origin"}
 
 
@@ -66,7 +69,7 @@ def test_full_review_flow(client):
                          headers=LOCAL).json
     assert not mapped["unmapped"]
 
-    issue = next(i for i in mapped["issues"] if i["code"] == "check0")
+    issue = next(i for i in mapped["issues"] if i["code"] == CHECK0)
     dismissed = client.post(f"/api/runs/{run_id}/dismiss", json={"keys": [issue["key"]]}, headers=LOCAL).json
     assert next(i for i in dismissed["issues"] if i["key"] == issue["key"])["dismissed"]
 

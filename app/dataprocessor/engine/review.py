@@ -83,6 +83,18 @@ class ReviewStore:
             fresh.setdefault("flagged", {})[name] = rids
             _write(self.path, fresh)
 
+    def rename_dismissed(self, renames: dict[str, set[str]]) -> None:
+        """把舊格式的確認換成新的鍵（舊鍵 → 新鍵；空集合代表移除）。重新讀檔再改，不蓋掉別的分頁的決定。"""
+        with _lock:
+            fresh = self._load()
+            keys = set(fresh["dismissed"])
+            for old, new in renames.items():
+                if old in keys:
+                    keys = (keys - {old}) | set(new)
+            fresh["dismissed"] = sorted(keys)
+            _write(self.path, fresh)
+            self.data["dismissed"] = fresh["dismissed"]
+
     @property
     def backup(self) -> Path:
         return self.path.with_name(self.path.stem + ".before-reset.json")

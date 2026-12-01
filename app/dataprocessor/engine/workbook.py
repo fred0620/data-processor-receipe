@@ -68,9 +68,15 @@ def read_workbook(path: Path) -> list[Sheet]:
     try:
         sheets = []
         for ws in book.worksheets:
+            # 不照檔案記的範圍（dimension）補齊每一列：一格只有格式、在 XFD 欄的儲存格，會讓每一列都變成
+            # 16384 欄，19 KB 的檔案吃掉幾百 MB。改成每一列讀到最後一格有內容的為止，前面的空格照留，欄位位置不變。
+            ws.reset_dimensions()
             rows = []
             for row in ws.iter_rows(values_only=True):
-                rows.append([cell_text(v) for v in row])
+                values = [cell_text(v) for v in row]
+                while values and values[-1] is None:
+                    values.pop()
+                rows.append(values)
                 if len(rows) > MAX_ROWS:
                     raise ValueError(f"工作表「{ws.title}」超過 {MAX_ROWS} 列，請先拆檔")
             while rows and not any(rows[-1]):

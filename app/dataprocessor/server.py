@@ -23,6 +23,7 @@ import webbrowser
 from pathlib import Path
 
 from flask import Flask, Response, jsonify, redirect, request, send_file, send_from_directory
+from flask.json.provider import DefaultJSONProvider
 from werkzeug.exceptions import HTTPException
 
 from . import __version__, engine, logs, paths
@@ -30,6 +31,7 @@ from .engine import labs as lab_engine
 from .engine.explain import explain
 from .engine.trace import trace
 from .engine.export import export as export_excel
+from .engine.pipeline import TYPE_LABELS, coerce_edit, edit_source
 from .engine.recipe import RECIPE_ID
 from .engine.review import MappingStore, ReviewStore
 from .engine.textnorm import parse_date, parse_integer, parse_number
@@ -53,7 +55,20 @@ CSP = ("default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline';
        "base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
 HOME_ID = hashlib.sha256(str(paths.HOME).encode("utf-8")).hexdigest()[:16]  # 不把完整路徑（含使用者名稱）傳出去
 
+class _StrictJSON(DefaultJSONProvider):
+    """回應一律是合法的 JSON：inf、NaN 會讓瀏覽器的 response.json() 失敗，畫面變成空白卻看不出原因。
+    引擎應該先把它們標成警示；漏掉時在這裡變成一般的錯誤並寫進日誌，測試也抓得到。"""
+
+    def dumps(self, obj, **kwargs):
+        kwargs.setdefault("allow_nan", False)
+        try:
+            return super().dumps(obj, **kwargs)
+        except ValueError as exc:
+            raise RuntimeError("回應裡有不合法的 JSON 值（inf 或 NaN）") from exc
+
+
 app = Flask(__name__, static_folder=None)
+app.json = _StrictJSON(app)
 app.config["MAX_CONTENT_LENGTH"] = 300 * 1024 * 1024
 
 _clients: dict[str, float] = {}
@@ -425,6 +440,8 @@ def save_recipe():
 
 @app.delete("/api/recipes/<recipe_id>")
 def delete_recipe(recipe_id):
+    if (recipe_id or "").startswith("demo:"):   # 內建範例跟著程式發布，刪掉會讓導覽與練習壞掉
+        raise ValueError("內建的範例 recipe 不能刪除")
     _recipe_path(recipe_id).unlink()
     log.info("刪除 recipe id=%s", log_text(recipe_id))
     return jsonify({"ok": True})
@@ -822,6 +839,15 @@ def edit_cell(run_id):
         review.update(lambda r: r.set_edit(rid, name, None, None))
     else:
         value = _typed(column["type"], body.get("value"))
+        try:
+            recipe = _record_recipe(record)
+        except engine.RecipeError as exc:
+            raise _RecipeInvalid(exc) from None
+        source = edit_source(recipe, rid, name)
+        if source is not None and not coerce_edit(source, value)[0]:
+            # 這一欄直接取自輸入表，修改會在讀進來時套用，所以也要符合輸入欄位的型別（例如輸出是文字、讀進來是數字）
+            kind = TYPE_LABELS[source.type]
+            raise ValueError(f"{name} 在原始資料讀成{kind}，請輸入{kind}" + ("，例如 2026-01-31" if source.type == "date" else ""))
         original = row["edited"][name] if name in row["edited"] else row["raw"].get(name, row["values"].get(name))
         review.update(lambda r: r.set_edit(rid, name, original, value))
     log.info("人工修改 run=%s", run_id)

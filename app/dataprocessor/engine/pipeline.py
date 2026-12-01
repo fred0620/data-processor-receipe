@@ -10,7 +10,9 @@ from __future__ import annotations
 import copy
 import datetime as dt
 import fnmatch
+import hashlib
 import logging
+import math
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -31,6 +33,57 @@ STAGES = [
 ]
 
 log = logging.getLogger("dataprocessor")
+
+
+TYPE_LABELS = {"text": "文字", "number": "數字", "integer": "整數", "date": "日期"}
+LEGACY_CHECK = re.compile(r"check(\d+)\|(.*)", re.DOTALL)   # 0.2.3 以前驗證警示的鍵，代碼是規則的位置
+
+
+def edit_source(recipe: Recipe, rid: str, out_name: str) -> Column | None:
+    """修改這一格時，實際會改到哪一個輸入欄位：輸出欄位直接取自輸入表時，修改在讀進來時就套用。
+    執行時（_plan_edits）和存修改前的檢查（server.edit_cell）都用這裡，判斷才會一致。"""
+    column = next((c for c in recipe.output.columns if c.name == out_name), None)
+    if column is None or not column.expr.startswith('"'):
+        return None
+    spec = recipe.inputs.get(rid.split(":", 1)[0])
+    return spec.columns.get(column.expr.strip('"')) if spec else None
+
+
+def coerce_edit(column: Column, value) -> tuple[bool, object]:
+    """把人工修改的值轉成輸入欄位的型別，規則和讀 Excel 時相同（strip、decimal、日期格式）。
+    回傳（是否符合, 轉好的值）；空白一律符合，代表清空。"""
+    if value is None or (isinstance(value, str) and value.strip() == ""):
+        return True, None
+    if column.type == "text":
+        return True, value if isinstance(value, str) else _display(value)
+    if column.type in ("number", "integer") and isinstance(value, (int, float)) and not isinstance(value, bool):
+        if not math.isfinite(value):
+            return False, None
+        if column.type == "number":
+            return True, float(value)
+        text = str(int(value)) if float(value).is_integer() else str(value)
+        parsed = parse_integer(text)
+        return parsed is not None, parsed
+    text = str(value)
+    if column.type == "number":
+        parsed = parse_number(text, column.strip, column.decimal)
+    elif column.type == "integer":
+        parsed = parse_integer(text, column.strip, column.decimal)
+    else:
+        parsed = parse_date(text, column.formats, column.roc)
+    return parsed is not None, parsed
+
+
+def check_codes(recipe: Recipe) -> list[str]:
+    """每條驗證規則的代碼，確認無誤的紀錄靠它對回規則。由表與訊息算出，和 flagged 的記法（表|訊息）一致：
+    recipe 插入或刪掉別的規則時，代碼不會跟著位置跑掉。表與訊息都相同的規則依出現順序加上 _2、_3。"""
+    codes, seen = [], {}
+    for check in recipe.validate:
+        table = check.table or recipe.output.source
+        base = "check_" + hashlib.sha256(f"{table}|{check.message}".encode("utf-8")).hexdigest()[:8]
+        seen[base] = seen.get(base, 0) + 1
+        codes.append(base if seen[base] == 1 else f"{base}_{seen[base]}")
+    return codes
 
 
 class _NoInput:
@@ -57,7 +110,17 @@ class Issue:
 
     @property
     def key(self) -> str:
-        return f"{self.code}|{self.table or ''}|{self.rid or ''}|{self.column or ''}"
+        # Mapping 階段的警示沒有輸入表與欄位，只標在輸出欄位上：鍵要帶輸出欄位，
+        # 否則同一列不同欄位的警示（例如兩個必填欄位都空白）會共用一個鍵，確認一個就全部確認。
+        column = self.column or ("" if self.table else ",".join(self.out_columns))
+        return f"{self.code}|{self.table or ''}|{self.rid or ''}|{column}"
+
+    @property
+    def legacy_key(self) -> str | None:
+        """0.2.3 以前的鍵（沒有輸出欄位）。只有這次改了鍵的警示才有，用來接回舊的確認。"""
+        if self.table or self.column or not self.out_columns:
+            return None
+        return f"{self.code}||{self.rid or ''}|"
 
     def to_json(self, index: int) -> dict:
         return {"id": index, "key": self.key, "level": self.level, "stage": self.stage, "code": self.code,
@@ -139,20 +202,18 @@ class _Run:
         self.check_values: list[dict[str, list]] = []       # 每條驗證規則：標記到的列，規則用到的欄位當時的值（給「處理過程」）
         self.upstream = self._plan_edits()             # rid → 輸入欄位 → (輸出欄位, 修改紀錄)
         self.applied: dict[tuple[str, str], object] = {}  # 已在輸入階段套用的修改 (rid, 輸出欄位) → 原值
+        self.rejected: set[tuple[str, str]] = set()       # 不符合輸入欄位型別、沒有套用的修改 (rid, 輸出欄位)
 
     # ---------- 共用 ----------
 
     def _plan_edits(self) -> dict[str, dict[str, tuple[str, dict]]]:
         """直接來自輸入表的欄位，修改在讀進來時就套用，後面的配對、計算、驗證都會用修改後的值重算。"""
-        direct = {c.name: c.expr.strip('"') for c in self.recipe.output.columns if c.expr.startswith('"')}
         plan: dict[str, dict[str, tuple[str, dict]]] = {}
         for rid, changes in self.review.data["edits"].items():
-            table = rid.split(":", 1)[0]
-            spec = self.recipe.inputs.get(table)
             for out_name, change in changes.items():
-                source = direct.get(out_name)
-                if spec and source in spec.columns:
-                    plan.setdefault(rid, {})[source] = (out_name, change)
+                source = edit_source(self.recipe, rid, out_name)
+                if source is not None:
+                    plan.setdefault(rid, {})[source.name] = (out_name, change)
         return plan
 
     def _edited(self, rid: str) -> bool:
@@ -253,15 +314,25 @@ class _Run:
                         row[name] = self.normalize(spec.name, column, raw.get(name), rid, pending)
                         if name in self.upstream.get(rid, {}):
                             out_name, change = self.upstream[rid][name]
+                            ok, value = coerce_edit(column, change.get("value"))
+                            if not ok:   # 舊版存下、型別不對的修改：不套用，用原始資料繼續，標記讓人重新修改
+                                kind = TYPE_LABELS[column.type]
+                                pending.append(Issue("review", "normalize", "edit_invalid",
+                                                     f"{out_name} 人工修改的「{_short(_display(change.get('value')))}」"
+                                                     f"不是{kind}，沒有套用，仍用原始資料；請重新修改或還原", rid=rid,
+                                                     table=spec.name, column=name))
+                                self.cells[(rid, name)].append(f"人工修改「{_short(_display(change.get('value')))}」"
+                                                               f"不是{kind} → 沒有套用")
+                                self.rejected.add((rid, out_name))
+                                continue
                             now = _display(row[name]) if row[name] is not None else _display(raw.get(name))
-                            value = change.get("value")
                             for issue in pending[before:]:  # 人工修正過的格子：問題留著當紀錄，標成已處理
                                 issue.resolved, issue.note = "edited", f"已人工修改為「{_short(_display(value))}」"
                             if now != _display(change.get("original")):
                                 pending.append(Issue("review", "normalize", "edit_stale",
                                                      f"{out_name} 人工修改後，原始值已變更（原本「{_display(change.get('original'))}」，"
                                                      f"現在「{now}」）", rid=rid, table=spec.name, column=name))
-                            row[name] = None if value == "" else value
+                            row[name] = value
                             self.applied[(rid, out_name)] = change.get("original")
                     rows.append(row)
                 self.stage("load", f"{spec.label}：工作表「{found.sheet}」第 {found.header_row} 列為表頭，"
@@ -393,7 +464,8 @@ class _Run:
         counts: dict[str, int] = {}
         for issue in kept:
             counts[issue.code] = counts.get(issue.code, 0) + 1
-        labels = {"parse": "無法解析", "required": "必填空白", "unmapped": "不在對照表"}
+        labels = {"parse": "無法解析", "required": "必填空白", "unmapped": "不在對照表",
+                  "edit_invalid": "修改不符合型別", "edit_stale": "修改後原值變了"}
         for code, n in counts.items():
             self.stage("normalize", f"{labels.get(code, code)} {n} 格", "review")
         self.stage("normalize", None if counts else "所有欄位都已整理完成")
@@ -537,8 +609,7 @@ class _Run:
         self._build_match_table(box, spec, left_rids, decided, where)
         counts = {s: sum(1 for d in decided.values() if d["status"] == s)
                   for s in ("auto", "review", "confirmed", "manual", "none", "ambiguous", "unmatched")}
-        unused = [rid for rid in right_rids if rid not in used] if exclusive else \
-            [rid for rid in right_rids if rid not in {r for d in decided.values() for r in d["rights"]}]
+        unused = self._unused_right(right_rids, decided, used, exclusive)
         pair_total = sum(len(d["rights"]) for d in decided.values())
         self.matches.append({
             "name": spec.name, "label": label, "left": spec.left, "right": spec.right,
@@ -562,6 +633,13 @@ class _Run:
             self.stage("match", f"　找不到 {counts['unmatched']} 列")
         if unused:
             self.stage("match", f"　{right_label}沒用到 {len(unused)} 列")
+
+    @staticmethod
+    def _unused_right(right_rids, decided: dict[str, dict], used: set[str], exclusive: bool) -> list[str]:
+        """沒有被任何左表列用到的右表列。用到的列先整理成一個集合再查：
+        原本每一列右表都重新收集一次，8,000 列的多對一要 9 秒（列數平方）。"""
+        taken = used if exclusive else {rr for d in decided.values() for rr in d["rights"]}
+        return [rid for rid in right_rids if rid not in taken]
 
     @staticmethod
     def _decide_single(grouped: dict[str, list[tuple]], strategy) -> dict[str, dict]:
@@ -700,10 +778,11 @@ class _Run:
         out: dict[str, list] = {}
         for record in box.query(f"SELECT _rid, {', '.join(quote(c) for c in used)} FROM {quote(table)} "
                                 f"WHERE _rid IN (SELECT unnest(?))", where, [sorted(rids)]):
-            out[record[0]] = list(zip(used, record[1:]))
+            out[record[0]] = [(c, _json(v)) for c, v in zip(used, record[1:])]
         return out
 
     def validate(self, box: Sandbox) -> None:
+        codes = check_codes(self.recipe)
         for i, check in enumerate(self.recipe.validate):
             table = check.table or self.recipe.output.source
             where = f"validate[{i}]「{check.message}」"
@@ -711,9 +790,9 @@ class _Run:
                 raise RecipeError([f"{where}：表 {table} 沒有 _rid 欄位，無法標到是哪一列"])
             rows = box.query(f"SELECT _rid FROM {quote(table)} WHERE COALESCE(({check.where}), FALSE)", where)
             self.check_hits.append({rid for (rid,) in rows})
-            self.check_info.append({"code": f"check{i}", "message": check.message, "level": check.level})
+            self.check_info.append({"code": codes[i], "message": check.message, "level": check.level})
             for (rid,) in rows:
-                self.issues.append(Issue(check.level, "validate", f"check{i}", check.message, rid=rid, table=table,
+                self.issues.append(Issue(check.level, "validate", codes[i], check.message, rid=rid, table=table,
                                          out_columns=list(check.highlight)))
             # 之前被這條規則標記、人工修改後通過的列：留下紀錄，不讓它直接消失
             hits = {rid for (rid,) in rows}
@@ -722,7 +801,7 @@ class _Run:
             fixed = [rid for rid in memory.get(remembered, []) if rid not in hits and self._edited(rid)]
             self.check_values.append(self._check_values(box, table, check.where, hits | set(fixed), where))
             for rid in fixed:
-                self.issues.append(Issue(check.level, "validate", f"check{i}", check.message, rid=rid, table=table,
+                self.issues.append(Issue(check.level, "validate", codes[i], check.message, rid=rid, table=table,
                                          out_columns=list(check.highlight), resolved="edited",
                                          note="人工修改後已通過這條檢查"))
             if sorted(hits | set(fixed)) != sorted(memory.get(remembered, [])):
@@ -775,7 +854,7 @@ class _Run:
             for column, value in zip(spec.columns, row[len(extra):]):
                 record["values"][column.name] = self._output_value(column, value, record, rid, cell_issues)
             for name, change in edits.get(rid, {}).items():
-                if name not in record["values"]:
+                if name not in record["values"] or (rid, name) in self.rejected:
                     continue
                 if (rid, name) in self.applied:
                     record["edited"][name] = self.applied[(rid, name)]
@@ -803,7 +882,7 @@ class _Run:
             if rid != own.get("_rid"):
                 index.setdefault(rid, []).append((n, {}))
 
-        dismissed = set(self.review.data["dismissed"])
+        dismissed = self._migrate_dismissed()
         for issue in self.issues:
             issue.dismissed = issue.resolved is not None or issue.key in dismissed
         for number, issue in enumerate(self.issues):
@@ -838,6 +917,38 @@ class _Run:
             self.stage("mapping", f"人工修改 {edited} 格")
         self._stages_before_review = copy.deepcopy(self.stages)   # 只改「確認」時，從這裡重算卡片
         self._finalize_stages(out_rows)
+
+    def _migrate_dismissed(self) -> set[str]:
+        """把 0.2.3 以前存下的確認換成新的鍵，回傳換好的確認清單。只換一次，換好就寫回檔案。
+
+        - Mapping 的警示（必填空白、讀不懂、不在對照表等）以前的鍵沒有輸出欄位，同一列的這類警示共用一個鍵。
+          舊鍵當時確認的就是這一列同一種的全部警示，所以換成這些警示各自的新鍵，一個都不少。
+          這次沒有對應警示的舊鍵先留著，之後出現時再換。
+        - 驗證警示以前用規則的位置（check0）當代碼。依第一次用新版執行時的 recipe，第 i 條規則的確認
+          換成這條規則現在的代碼；已經沒有第 i 條規則的舊鍵直接移除，免得之後新增規則時被套到別條。"""
+        dismissed = set(self.review.data["dismissed"])
+        renames: dict[str, set[str]] = {}
+        for issue in self.issues:
+            legacy = issue.legacy_key
+            if legacy and legacy in dismissed:
+                renames.setdefault(legacy, set()).add(issue.key)
+        for old in dismissed:
+            found = LEGACY_CHECK.fullmatch(old)
+            if found:
+                index = int(found[1])
+                renames[old] = ({f"{self.check_info[index]['code']}|{found[2]}"} if index < len(self.check_info)
+                                else set())
+        if not renames:
+            return dismissed
+        try:
+            self.review.rename_dismissed(renames)
+        except OSError:   # 存不了就只用在這次的結果，下次執行會再換一次
+            log.warning("確認紀錄換新格式時存檔失敗，略過")
+            for old, new in renames.items():
+                if old in dismissed:
+                    dismissed = (dismissed - {old}) | new
+            self.review.data["dismissed"] = sorted(dismissed)
+        return set(self.review.data["dismissed"])
 
     def _row_statuses(self, out_rows: list[dict]) -> None:
         for record in out_rows:
@@ -877,6 +988,10 @@ class _Run:
         if value is None or (isinstance(value, str) and value.strip() == ""):
             if column.required:
                 flag("review", "required", f"{column.name} 是必填欄位，但這列是空白")
+            return None
+        if isinstance(value, float) and not math.isfinite(value):   # 例如 SQL 除以 0：JSON 與 Excel 都存不了
+            record["raw"][column.name] = str(value)
+            flag("review", "parse", f"{column.name} 算出來不是有效的數字（可能除以 0），已留空（原始內容：{value}）")
             return None
         if column.type in ("number", "integer"):
             if isinstance(value, bool) or not isinstance(value, (int, float)):
@@ -1030,7 +1145,9 @@ class _Run:
 
 def _json(value):
     if isinstance(value, Decimal):
-        return float(value)
+        value = float(value)
+    if isinstance(value, float) and not math.isfinite(value):   # inf、NaN 不是合法的 JSON
+        return None
     if isinstance(value, (dt.date, dt.datetime)):
         return value.isoformat()
     return value
@@ -1050,7 +1167,7 @@ def _rule_label(rule) -> str:
 
 
 _GROUP_LABELS = {"parse": "讀不懂", "required": "必填空白", "unmapped": "不在對照表", "extract": "取不到內容",
-                 "edit_stale": "修改後原值變了"}
+                 "edit_stale": "修改後原值變了", "edit_invalid": "修改不符合型別"}
 
 
 def _groups(issues: list, stage: str) -> list[dict]:
